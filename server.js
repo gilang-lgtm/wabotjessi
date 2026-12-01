@@ -10,6 +10,7 @@ const {
     default: makeWASocket,
     useMultiFileAuthState,
     fetchLatestBaileysVersion,
+    fetchLatestWaWebVersion,
     DisconnectReason
 } = require('@whiskeysockets/baileys');
 
@@ -376,6 +377,48 @@ Rp ${formatHarga}
  ------------------------------------------------------------------ */
 
 let reconnectTimer = null;
+let failCount = 0; // jumlah gagal tersambung berturut-turut (untuk jeda bertahap)
+
+// Versi WhatsApp Web harus yang TERBARU, kalau tidak koneksi ditolak (error 405) sebelum QR muncul.
+// fetchLatestBaileysVersion() membaca file di GitHub yang sering tertinggal, jadi urutannya:
+//   1) env WA_VERSION, diisi manual, contoh: 2,3000,1045333625
+//   2) versi langsung dari web.whatsapp.com
+//   3) versi dari Baileys (cadangan, bisa usang)
+async function resolveWaVersion() {
+    if (process.env.WA_VERSION) {
+        const v = process.env.WA_VERSION.split(/[.,]/).map((n) => parseInt(n, 10));
+
+        if (v.length === 3 && v.every(Number.isFinite)) {
+            console.log('WA VERSION DARI ENV WA_VERSION');
+            return v;
+        }
+
+        console.log('WA_VERSION tidak valid, diabaikan:', process.env.WA_VERSION);
+    }
+
+    try {
+        const web = await fetchLatestWaWebVersion({
+            timeout: 15000,
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+                'Sec-Fetch-Site': 'none'
+            }
+        });
+
+        if (web.isLatest && web.version) {
+            console.log('WA VERSION DARI web.whatsapp.com');
+            return web.version;
+        }
+
+        console.log('GAGAL AMBIL VERSI DARI web.whatsapp.com:', web.error?.message || '-');
+    } catch (err) {
+        console.log('GAGAL AMBIL VERSI DARI web.whatsapp.com:', err.message);
+    }
+
+    const cadangan = await fetchLatestBaileysVersion();
+    console.log('WA VERSION CADANGAN DARI BAILEYS (BISA USANG)');
+    return cadangan.version;
+}
 
 // Kosongkan ISI folder sesi, bukan foldernya.
 // Folder sessions bisa berupa volume (titik pasang) di platform deploy, dan folder seperti itu
@@ -421,7 +464,7 @@ async function startBot() {
         authState = state;
 
         // Pakai versi WhatsApp Web terbaru supaya tidak ditolak (error 405)
-        const { version } = await fetchLatestBaileysVersion();
+        const version = await resolveWaVersion();
         console.log('WA VERSION:', version.join('.'));
 
         const currentSock = makeWASocket({
@@ -463,6 +506,7 @@ async function startBot() {
             // Bot terhubung
             if (connection === 'open') {
                 console.log('BOT CONNECTED');
+                failCount = 0;
                 console.log('BOT USER:', JSON.stringify(currentSock.user));
 
                 qrData = null; // QR tidak diperlukan lagi
@@ -491,7 +535,9 @@ async function startBot() {
                     qrData = null;
                 }
 
-                scheduleReconnect(5000);
+                // Jeda bertahap (5s, 10s, 20s, 40s, maks 60s) agar tidak membanjiri WhatsApp
+                failCount++;
+                scheduleReconnect(Math.min(5000 * 2 ** Math.min(failCount - 1, 4), 60000));
             }
         });
 
