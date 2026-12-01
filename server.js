@@ -377,6 +377,32 @@ Rp ${formatHarga}
 
 let reconnectTimer = null;
 
+// Kosongkan ISI folder sesi, bukan foldernya.
+// Folder sessions bisa berupa volume (titik pasang) di platform deploy, dan folder seperti itu
+// tidak bisa dihapus (rmdir -> EBUSY). Kegagalan di sini tidak boleh membuat bot crash.
+function clearSessionDir() {
+    try {
+        if (!fs.existsSync(SESSION_DIR)) {
+            return;
+        }
+
+        for (const name of fs.readdirSync(SESSION_DIR)) {
+            try {
+                fs.rmSync(path.join(SESSION_DIR, name), { recursive: true, force: true });
+            } catch (err) {
+                console.log('GAGAL HAPUS ' + name + ':', err.message);
+            }
+        }
+    } catch (err) {
+        console.log('GAGAL MENGOSONGKAN FOLDER SESSIONS:', err.message);
+    }
+}
+
+// Jaring pengaman: error yang tidak tertangkap dicatat, bot tidak mati dan masuk putaran restart
+process.on('unhandledRejection', (err) => {
+    console.log('UNHANDLED REJECTION:', err);
+});
+
 function scheduleReconnect(delay = 5000) {
     if (reconnectTimer) {
         return;
@@ -459,9 +485,9 @@ async function startBot() {
                 // Sesi tidak valid / perangkat dikeluarkan dari HP:
                 // hapus sesi supaya QR baru bisa muncul
                 if (code === DisconnectReason.loggedOut) {
-                    console.log('SESI LOGOUT, HAPUS FOLDER SESSIONS...');
+                    console.log('SESI LOGOUT, KOSONGKAN ISI FOLDER SESSIONS...');
 
-                    fs.rmSync(SESSION_DIR, { recursive: true, force: true });
+                    clearSessionDir();
                     qrData = null;
                 }
 
